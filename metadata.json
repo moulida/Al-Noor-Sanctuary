@@ -1,0 +1,6 @@
+{
+  "name": "Al-Noor Sanctuary",
+  "description": "An authentic Islamic portal featuring the Six Kalimas with hyper-realistic imagery and pronunciation, copyright-free Quran recitations, an interactive Quran reader and downloadable PDF, and Din AI with live translation, document analysis, and deep research.",
+  "requestFramePermissions": ["microphone", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
