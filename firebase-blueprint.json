@@ -1,0 +1,247 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Private authenticated member record isolated by UID to protect user PII such as email address.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Public display name shown on community posts and comments."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "Private user email visible only to the account owner."
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional HTTPS avatar URL."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["member"],
+          "description": "Standard community role assigned at registration."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": ["uid", "displayName", "email", "role", "createdAt", "updatedAt"]
+    },
+    "CommunityPost": {
+      "title": "Community Post",
+      "description": "User-published Video, Audio, or Text post inside the Al-Noor Community Sanctuary.",
+      "type": "object",
+      "properties": {
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Authenticated author UID matching request.auth.uid."
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name of the contributor."
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["text", "audio", "video"],
+          "description": "Format of the community post."
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Reflection",
+            "Quran Study",
+            "Hadith Insight",
+            "Dua & Dhikr",
+            "Science & Signs",
+            "Lecture & Nasheed"
+          ],
+          "description": "Topical sanctuary category."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 140,
+          "description": "Headline of the post."
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000,
+          "description": "Main written reflection, transcript, or description."
+        },
+        "citation": {
+          "type": "string",
+          "maxLength": 180,
+          "description": "Optional Surah:Ayah or Hadith book reference."
+        },
+        "mediaSource": {
+          "type": "string",
+          "enum": ["none", "url", "local"],
+          "description": "How attached audio or video is stored."
+        },
+        "mediaUrl": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "HTTPS URL for external video/audio stream or YouTube share link when mediaSource is url."
+        },
+        "localMediaId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Device-local IndexedDB media reference key when mediaSource is local."
+        },
+        "mediaMimeType": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "MIME type of the attached audio or video."
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"],
+          "description": "Explicit visibility marker enforced by Firestore list rules."
+        },
+        "likesCount": {
+          "type": "integer",
+          "description": "Atomic counter of appreciation likes synchronized with /likes subcollection."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server timestamp at creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest update."
+        }
+      },
+      "required": [
+        "authorUid",
+        "authorName",
+        "mediaType",
+        "category",
+        "title",
+        "body",
+        "mediaSource",
+        "visibility",
+        "likesCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PostLike": {
+      "title": "Post Like",
+      "description": "Single-user appreciation record ensuring one like per user per post.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the user who appreciated the post."
+        },
+        "postId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent post document ID."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the like."
+        }
+      },
+      "required": ["uid", "postId", "createdAt"]
+    },
+    "PostComment": {
+      "title": "Post Comment",
+      "description": "Community reply or reflection attached to a CommunityPost.",
+      "type": "object",
+      "properties": {
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the commenter."
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name of the commenter."
+        },
+        "postId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent post document ID."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "Reply body text."
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"],
+          "description": "Explicit visibility flag for subcollection queries."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp at creation."
+        }
+      },
+      "required": ["authorUid", "authorName", "postId", "text", "visibility", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user profile document storing private email and display preferences."
+    },
+    "/communityPosts/{postId}": {
+      "schema": { "$ref": "#/entities/CommunityPost" },
+      "description": "Shared community posts supporting video, audio, and text reflections."
+    },
+    "/communityPosts/{postId}/likes/{userId}": {
+      "schema": { "$ref": "#/entities/PostLike" },
+      "description": "Per-user atomic like marker synchronized with likesCount on the parent post."
+    },
+    "/communityPosts/{postId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/PostComment" },
+      "description": "Community replies attached to a parent community post."
+    }
+  }
+}

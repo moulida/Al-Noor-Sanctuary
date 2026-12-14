@@ -6,6 +6,8 @@ import {
 
 interface CloudflareEnv {
   GEMINI_API_KEY?: string;
+  ADMIN_PASSCODE?: string;
+  ADMIN_SESSION_SECRET?: string;
 }
 
 interface PagesContext {
@@ -197,11 +199,123 @@ async function fetchSurahEdge(surahNumber: number) {
   throw new Error('Unable to load Surah text from upstream Quran API.');
 }
 
+const edgeDefaultKittyPost = {
+  title: 'My Old Calico Kitty Under the Black Umbrella',
+  petName: 'Beloved Childhood Calico Kitty',
+  eraLabel: 'Cherished Old Photo Memory',
+  body: 'This treasured photograph captures my old tricolor calico kitten resting calmly on glossy white tiles beneath the wide shade of an open dark umbrella. She has warm ginger-orange and deep tabby brown markings framing a crisp white chest and soft white front paws, a tiny pink nose, delicate white whiskers, and bright, attentive eyes looking straight toward the camera. Just beside her rests the umbrella’s dark forest-green carved handle with its wrist strap, while a small round orange ball sits tucked quietly behind her in the cool shadow. In Islamic tradition, caring gently for cats and household creatures is remembered as an act of quiet mercy (rahmah).',
+  citation: 'Sahih al-Bukhari 3318 & Sunan Abi Dawud 75 (Kindness & Purity toward Cats)',
+};
+
+const edgeOverridesState = {
+  heroTitle: 'Sacred Knowledge, Illuminated for Every Heart',
+  heroSubtitle:
+    'Explore the Six Kalimas in classical Arabic and English with studio voice pronunciation, listen to copyright-free famous Qaris, read or download the Holy Quran PDF, explore Science & Islam, and study with Din AI.',
+  announcement: '',
+  kittyPost: { ...edgeDefaultKittyPost },
+  updatedAt: new Date().toISOString(),
+};
+
+let edgeClaimedPass: { saltHex: string; hashHex: string } | null = null;
+const EDGE_EPHEMERAL_SECRET = crypto.randomUUID() + crypto.randomUUID();
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return bytesToHex(new Uint8Array(digest));
+}
+
+async function pbkdf2Hex(password: string, saltHex: string): Promise<string> {
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: new TextEncoder().encode(saltHex),
+      iterations: 60000,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    256
+  );
+  return bytesToHex(new Uint8Array(bits));
+}
+
+function timingSafeHexEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function signEdgeToken(secret: string, adminName: string) {
+  const expiresAt = Date.now() + 1000 * 60 * 60 * 6;
+  const payload = btoa(JSON.stringify({ role: 'admin', adminName, exp: expiresAt }))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sigBytes = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payload));
+  const sig = bytesToHex(new Uint8Array(sigBytes));
+  return { token: `${payload}.${sig}`, expiresAt };
+}
+
+async function verifyEdgeToken(request: Request, secret: string) {
+  const authHeader = request.headers.get('Authorization');
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  const dotIdx = token.indexOf('.');
+  if (dotIdx <= 0) return null;
+  const payload = token.slice(0, dotIdx);
+  const sig = token.slice(dotIdx + 1);
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const expectedSigBytes = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payload));
+  const expectedSig = bytesToHex(new Uint8Array(expectedSigBytes));
+  if (!timingSafeHexEqual(sig, expectedSig)) return null;
+  try {
+    const padded = payload.replace(/-/g, '+').replace(/_/g, '/');
+    const parsed = JSON.parse(atob(padded)) as {
+      role?: string;
+      adminName?: string;
+      exp?: number;
+    };
+    if (parsed.role !== 'admin' || !parsed.exp || Date.now() > parsed.exp) return null;
+    return { adminName: parsed.adminName || 'Refat', exp: parsed.exp };
+  } catch {
+    return null;
+  }
+}
+
 export async function onRequest(context: PagesContext): Promise<Response> {
   const { request, env } = context;
   const url = new URL(request.url);
   const pathname = url.pathname;
   const method = request.method.toUpperCase();
+  const signingSecret = env.ADMIN_SESSION_SECRET?.trim() || EDGE_EPHEMERAL_SECRET;
 
   // 0. Health check
   if (pathname === '/api/health') {
@@ -211,6 +325,161 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       service: 'Al-Noor Sanctuary',
       aiConfigured: Boolean(env.GEMINI_API_KEY),
     });
+  }
+
+  // 0b. Admin & Site Overrides Endpoints
+  if (method === 'GET' && pathname === '/api/admin/public-state') {
+    return jsonResponse(edgeOverridesState);
+  }
+
+  if (method === 'GET' && pathname === '/api/admin/status') {
+    const hasEnv = Boolean(env.ADMIN_PASSCODE?.trim());
+    const mode = hasEnv ? 'env' : edgeClaimedPass ? 'claimed' : 'unclaimed';
+    return jsonResponse({ configured: mode !== 'unclaimed', mode });
+  }
+
+  if (method === 'POST' && pathname === '/api/admin/claim') {
+    if (env.ADMIN_PASSCODE?.trim() || edgeClaimedPass) {
+      return jsonResponse({ error: 'Admin password is already configured.' }, 409);
+    }
+    const body = (await request.json().catch(() => ({}))) as { password?: string };
+    if (
+      typeof body.password !== 'string' ||
+      body.password.trim().length < 6 ||
+      body.password.length > 128
+    ) {
+      return jsonResponse(
+        { error: 'Choose an admin password between 6 and 128 characters.' },
+        400
+      );
+    }
+    const saltBytes = new Uint8Array(16);
+    crypto.getRandomValues(saltBytes);
+    const saltHex = bytesToHex(saltBytes);
+    const hashHex = await pbkdf2Hex(body.password.trim(), saltHex);
+    edgeClaimedPass = { saltHex, hashHex };
+    const session = await signEdgeToken(signingSecret, 'Refat');
+    return jsonResponse({
+      token: session.token,
+      expiresAt: session.expiresAt,
+      adminName: 'Refat',
+      mode: 'claimed',
+    });
+  }
+
+  if (method === 'POST' && pathname === '/api/admin/unlock') {
+    const envPass = env.ADMIN_PASSCODE?.trim();
+    if (!envPass && !edgeClaimedPass) {
+      return jsonResponse({ error: 'No admin password claimed yet.' }, 409);
+    }
+    const body = (await request.json().catch(() => ({}))) as { password?: string };
+    if (typeof body.password !== 'string' || !body.password.trim() || body.password.length > 128) {
+      return jsonResponse({ error: 'Password is required.' }, 400);
+    }
+    let valid = false;
+    if (envPass) {
+      const [h1, h2] = await Promise.all([
+        sha256Hex(body.password.trim()),
+        sha256Hex(envPass),
+      ]);
+      valid = timingSafeHexEqual(h1, h2);
+    } else if (edgeClaimedPass) {
+      const candidateHash = await pbkdf2Hex(body.password.trim(), edgeClaimedPass.saltHex);
+      valid = timingSafeHexEqual(candidateHash, edgeClaimedPass.hashHex);
+    }
+    if (!valid) {
+      return jsonResponse({ error: 'Incorrect admin password.' }, 401);
+    }
+    const session = await signEdgeToken(signingSecret, 'Refat');
+    return jsonResponse({
+      token: session.token,
+      expiresAt: session.expiresAt,
+      adminName: 'Refat',
+      mode: envPass ? 'env' : 'claimed',
+    });
+  }
+
+  if (method === 'GET' && pathname === '/api/admin/overview') {
+    const session = await verifyEdgeToken(request, signingSecret);
+    if (!session) {
+      return jsonResponse({ error: 'Admin authorization required.' }, 401);
+    }
+    return jsonResponse({
+      adminName: session.adminName,
+      expiresAt: session.exp,
+      aiConfigured: Boolean(env.GEMINI_API_KEY),
+      cachedSurahs: 0,
+      cachedTtsClips: 0,
+      overrides: edgeOverridesState,
+      sections: [
+        { id: 'top', label: 'Hero & Prayer Operations' },
+        { id: 'kalimas', label: 'Six Kalimas' },
+        { id: 'recitations', label: 'Qari Recitations & Tajwid' },
+        { id: 'quran', label: 'Holy Quran Reader & PDF' },
+        { id: 'hadith', label: 'Authenticated Hadith' },
+        { id: 'science-islam', label: 'Science & Islam' },
+        { id: 'qibla-compass', label: 'Live Qibla Compass' },
+        { id: 'islamic-life', label: 'Salah, Adhkar, Names & Zakat' },
+        { id: 'community-posts', label: 'Community & Kitty Memorial Post' },
+        { id: 'din-ai', label: 'Din AI Studio' },
+      ],
+    });
+  }
+
+  if (method === 'PUT' && pathname === '/api/admin/kitty-post') {
+    const session = await verifyEdgeToken(request, signingSecret);
+    if (!session) {
+      return jsonResponse({ error: 'Admin authorization required.' }, 401);
+    }
+    const body = (await request.json().catch(() => ({}))) as Partial<
+      typeof edgeDefaultKittyPost
+    >;
+    const title = typeof body.title === 'string' ? body.title.trim().slice(0, 140) : '';
+    const story = typeof body.body === 'string' ? body.body.trim().slice(0, 4000) : '';
+    if (title.length < 3 || story.length < 10) {
+      return jsonResponse({ error: 'Title and detailed story are required.' }, 400);
+    }
+    edgeOverridesState.kittyPost = {
+      title,
+      petName:
+        typeof body.petName === 'string' && body.petName.trim()
+          ? body.petName.trim().slice(0, 80)
+          : edgeDefaultKittyPost.petName,
+      eraLabel:
+        typeof body.eraLabel === 'string' && body.eraLabel.trim()
+          ? body.eraLabel.trim().slice(0, 80)
+          : edgeDefaultKittyPost.eraLabel,
+      body: story,
+      citation: typeof body.citation === 'string' ? body.citation.trim().slice(0, 180) : '',
+    };
+    edgeOverridesState.updatedAt = new Date().toISOString();
+    return jsonResponse({ ok: true, overrides: edgeOverridesState });
+  }
+
+  if (method === 'PUT' && pathname === '/api/admin/site-overrides') {
+    const session = await verifyEdgeToken(request, signingSecret);
+    if (!session) {
+      return jsonResponse({ error: 'Admin authorization required.' }, 401);
+    }
+    const body = (await request.json().catch(() => ({}))) as {
+      heroTitle?: string;
+      heroSubtitle?: string;
+      announcement?: string;
+    };
+    const heroTitle =
+      typeof body.heroTitle === 'string' ? body.heroTitle.trim().slice(0, 160) : '';
+    const heroSubtitle =
+      typeof body.heroSubtitle === 'string' ? body.heroSubtitle.trim().slice(0, 500) : '';
+    const announcement =
+      typeof body.announcement === 'string' ? body.announcement.trim().slice(0, 240) : '';
+    if (heroTitle.length < 3 || heroSubtitle.length < 10) {
+      return jsonResponse({ error: 'Hero headline and subtitle are required.' }, 400);
+    }
+    edgeOverridesState.heroTitle = heroTitle;
+    edgeOverridesState.heroSubtitle = heroSubtitle;
+    edgeOverridesState.announcement = announcement;
+    edgeOverridesState.updatedAt = new Date().toISOString();
+    return jsonResponse({ ok: true, overrides: edgeOverridesState });
   }
 
   // 1. Surah Data

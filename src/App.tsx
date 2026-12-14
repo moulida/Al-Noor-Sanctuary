@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { MapPin, Menu, MessageSquare, Send, X } from 'lucide-react';
+import { MapPin, Menu, MessageSquare, Send, ShieldCheck, X } from 'lucide-react';
 import { HERO_IMAGE, WORLD_CITIES } from './data/islamicData';
 import {
   calculatePrayerTimes,
@@ -15,7 +15,25 @@ import { HadithSection } from './components/HadithSection';
 import { ScienceAndIslamSection } from './components/ScienceAndIslamSection';
 import { QiblaCompassSection } from './components/QiblaCompassSection';
 import { IslamicLifeSection } from './components/IslamicLifeSection';
+import { CommunityPostsSection } from './components/CommunityPostsSection';
+import { FirestoreErrorBoundary } from './components/FirestoreErrorBoundary';
+import { AdminSession } from './components/KittyMemorialPost';
+import { AdminRefatPanel, SiteContentOverrides } from './components/AdminRefatPanel';
 import { DinAiStudio } from './components/DinAiStudio';
+
+const DEFAULT_SITE_OVERRIDES: SiteContentOverrides = {
+  heroTitle: 'Sacred Knowledge, Illuminated for Every Heart',
+  heroSubtitle:
+    'Explore the Six Kalimas in classical Arabic and English with studio voice pronunciation, listen to copyright-free famous Qaris, read or download the Holy Quran PDF, explore Science & Islam, and study with Din AI.',
+  announcement: '',
+  kittyPost: {
+    title: 'My Old Calico Kitty Under the Black Umbrella',
+    petName: 'Beloved Childhood Calico Kitty',
+    eraLabel: 'Cherished Old Photo Memory',
+    body: 'This treasured photograph captures my old tricolor calico kitten resting calmly on glossy white tiles beneath the wide shade of an open dark umbrella. She has warm ginger-orange and deep tabby brown markings framing a crisp white chest and soft white front paws, a tiny pink nose, delicate white whiskers, and bright, attentive eyes looking straight toward the camera. Just beside her rests the umbrella’s dark forest-green carved handle with its wrist strap, while a small round orange ball sits tucked quietly behind her in the cool shadow. In Islamic tradition, caring gently for cats and household creatures is remembered as an act of quiet mercy (rahmah).',
+    citation: 'Sahih al-Bukhari 3318 & Sunan Abi Dawud 75 (Kindness & Purity toward Cats)',
+  },
+};
 
 export default function App() {
   const [selectedCityId, setSelectedCityId] = useState<string>(() =>
@@ -50,9 +68,36 @@ export default function App() {
   // Legal / Attribution Modal state
   const [legalModal, setLegalModal] = useState<'copyright' | 'methodology' | null>(null);
 
+  // Admin Refat session (strictly in memory) & editable site content overrides
+  const [adminSession, setAdminSession] = useState<AdminSession | null>(null);
+  const [adminPanelOpen, setAdminPanelOpen] = useState<boolean>(false);
+  const [siteOverrides, setSiteOverrides] = useState<SiteContentOverrides>(DEFAULT_SITE_OVERRIDES);
+
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 60000);
     return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/admin/public-state')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: Partial<SiteContentOverrides> | null) => {
+        if (active && data && data.heroTitle && data.kittyPost) {
+          setSiteOverrides({
+            heroTitle: data.heroTitle,
+            heroSubtitle: data.heroSubtitle || DEFAULT_SITE_OVERRIDES.heroSubtitle,
+            announcement: data.announcement || '',
+            kittyPost: data.kittyPost,
+          });
+        }
+      })
+      .catch(() => {
+        // Keep clean defaults
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const activeLocation = useMemo(() => {
@@ -216,16 +261,16 @@ export default function App() {
               Hadith
             </a>
             <a
-              href="#science-islam"
-              className="hover:text-[#1C1917] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
-            >
-              Science &amp; Islam
-            </a>
-            <a
               href="#qibla-compass"
               className="hover:text-[#1C1917] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
             >
               Compass
+            </a>
+            <a
+              href="#community-posts"
+              className="hover:text-[#1C1917] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+            >
+              Community
             </a>
           </nav>
 
@@ -272,6 +317,9 @@ export default function App() {
             <a href="#islamic-life" onClick={() => setMobileMenuOpen(false)}>
               Salah, Adhkar &amp; Names
             </a>
+            <a href="#community-posts" onClick={() => setMobileMenuOpen(false)}>
+              Community Posts (Video, Audio &amp; Text)
+            </a>
             <a href="#din-ai" onClick={() => setMobileMenuOpen(false)} className="text-[#14532D]">
               Ask Din AI
             </a>
@@ -280,6 +328,11 @@ export default function App() {
       </header>
 
       <main className="flex-1">
+        {siteOverrides.announcement && (
+          <div className="bg-[#14532D] text-[#FAF8F4] px-6 py-2.5 text-center text-xs font-medium">
+            {siteOverrides.announcement}
+          </div>
+        )}
         {/* Hero Exhibition Section */}
         <section className="py-12 lg:py-16">
           <div className="max-w-7xl mx-auto px-6 lg:px-10">
@@ -291,10 +344,10 @@ export default function App() {
                     Sacred Text · Classical Audio · Living Guidance
                   </p>
                   <h1 className="mt-4 text-4xl sm:text-5xl lg:text-6xl font-serif font-semibold text-[#1C1917] leading-[1.08] tracking-tight">
-                    Sacred Knowledge, Illuminated for Every Heart
+                    {siteOverrides.heroTitle}
                   </h1>
                   <p className="mt-6 text-base lg:text-lg text-[#57534E] leading-relaxed max-w-xl">
-                    Explore the Six Kalimas in classical Arabic and English with studio voice pronunciation, listen to copyright-free famous Qaris, read or download the Holy Quran PDF, explore Science &amp; Islam, and study with Din AI.
+                    {siteOverrides.heroSubtitle}
                   </p>
                 </div>
 
@@ -489,15 +542,53 @@ export default function App() {
         {/* Section VII: Asma-ul-Husna, Tasbih, Salah Raka'at, Adhkar, Duas, Pillars, Wudu & Seerah */}
         <IslamicLifeSection />
 
-        {/* Section VIII: Din AI Studio */}
+        {/* Section VIII: Community Video, Audio & Text Posts */}
+        <FirestoreErrorBoundary>
+          <CommunityPostsSection
+            onAskDinAi={handleAskDinAi}
+            kittyPostContent={siteOverrides.kittyPost}
+            adminSession={adminSession}
+            onAdminUnlocked={(session) => {
+              setAdminSession(session);
+              setAdminPanelOpen(true);
+            }}
+            onOpenAdminPanel={() => setAdminPanelOpen(true)}
+          />
+        </FirestoreErrorBoundary>
+
+        {/* Section IX: Din AI Studio */}
         <DinAiStudio
           externalPrompt={dinPrompt}
           onExternalPromptConsumed={() => setDinPrompt(null)}
         />
       </main>
 
-      {/* Floating Compact Quick-Access Din AI Companion */}
-      <div className="fixed bottom-5 right-5 z-40">
+      {adminSession && (
+        <AdminRefatPanel
+          open={adminPanelOpen}
+          session={adminSession}
+          overrides={siteOverrides}
+          onClose={() => setAdminPanelOpen(false)}
+          onLockAdmin={() => {
+            setAdminSession(null);
+            setAdminPanelOpen(false);
+          }}
+          onApplyOverrides={(next) => setSiteOverrides(next)}
+        />
+      )}
+
+      {/* Floating Compact Quick-Access Din AI Companion & Active Admin Switch */}
+      <div className="fixed bottom-5 right-5 z-40 flex items-center gap-2">
+        {adminSession && !quickOpen && (
+          <button
+            type="button"
+            onClick={() => setAdminPanelOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-[#9A6B2F] text-white shadow-md hover:bg-[#7D5524] transition-colors text-xs font-medium cursor-pointer"
+          >
+            <ShieldCheck className="w-4 h-4" />
+            Admin {adminSession.adminName}
+          </button>
+        )}
         {!quickOpen ? (
           <button
             type="button"
@@ -625,6 +716,9 @@ export default function App() {
                 </a>
                 <a href="#islamic-life" className="hover:text-[#14532D]">
                   Salah, Names &amp; Zakat
+                </a>
+                <a href="#community-posts" className="hover:text-[#14532D]">
+                  Community Posts
                 </a>
                 <a href="#din-ai" className="hover:text-[#14532D]">
                   Din AI Studio

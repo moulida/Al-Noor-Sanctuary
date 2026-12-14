@@ -3,6 +3,7 @@ import express, { Request, Response } from 'express';
 import http from 'http';
 import path from 'path';
 import fs from 'fs';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
 import multer from 'multer';
@@ -315,6 +316,101 @@ function formatApiError(err: unknown): { status: number; message: string } {
   };
 }
 
+// Admin session signing & one-time claim state (kept strictly in server memory)
+const ADMIN_SESSION_SECRET =
+  process.env.ADMIN_SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+let claimedAdminCredential: { salt: string; hashHex: string } | null = null;
+
+interface SiteOverridesState {
+  heroTitle: string;
+  heroSubtitle: string;
+  announcement: string;
+  kittyPost: {
+    title: string;
+    petName: string;
+    eraLabel: string;
+    body: string;
+    citation: string;
+  };
+  updatedAt: string;
+}
+
+const DEFAULT_KITTY_POST = {
+  title: 'My Old Calico Kitty Under the Black Umbrella',
+  petName: 'Beloved Childhood Calico Kitty',
+  eraLabel: 'Cherished Old Photo Memory',
+  body: 'This treasured photograph captures my old tricolor calico kitten resting calmly on glossy white tiles beneath the wide shade of an open dark umbrella. She has warm ginger-orange and deep tabby brown markings framing a crisp white chest and soft white front paws, a tiny pink nose, delicate white whiskers, and bright, attentive eyes looking straight toward the camera. Just beside her rests the umbrella’s dark forest-green carved handle with its wrist strap, while a small round orange ball sits tucked quietly behind her in the cool shadow. In Islamic tradition, caring gently for cats and household creatures is remembered as an act of quiet mercy (rahmah).',
+  citation: 'Sahih al-Bukhari 3318 & Sunan Abi Dawud 75 (Kindness & Purity toward Cats)',
+};
+
+const siteOverridesState: SiteOverridesState = {
+  heroTitle: 'Sacred Knowledge, Illuminated for Every Heart',
+  heroSubtitle:
+    'Explore the Six Kalimas in classical Arabic and English with studio voice pronunciation, listen to copyright-free famous Qaris, read or download the Holy Quran PDF, explore Science & Islam, and study with Din AI.',
+  announcement: '',
+  kittyPost: { ...DEFAULT_KITTY_POST },
+  updatedAt: new Date().toISOString(),
+};
+
+function signAdminToken(adminName: string): { token: string; expiresAt: number } {
+  const expiresAt = Date.now() + 1000 * 60 * 60 * 6; // 6 hours
+  const payload = Buffer.from(
+    JSON.stringify({ role: 'admin', adminName, exp: expiresAt })
+  ).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', ADMIN_SESSION_SECRET)
+    .update(payload)
+    .digest('base64url');
+  return { token: `${payload}.${sig}`, expiresAt };
+}
+
+function verifyAdminBearer(req: Request): { adminName: string; exp: number } | null {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  const dotIdx = token.indexOf('.');
+  if (dotIdx <= 0) return null;
+  const payload = token.slice(0, dotIdx);
+  const sig = token.slice(dotIdx + 1);
+  const expectedSig = crypto
+    .createHmac('sha256', ADMIN_SESSION_SECRET)
+    .update(payload)
+    .digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expectedBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      role?: string;
+      adminName?: string;
+      exp?: number;
+    };
+    if (parsed.role !== 'admin' || !parsed.exp || Date.now() > parsed.exp) {
+      return null;
+    }
+    return { adminName: parsed.adminName || 'Refat', exp: parsed.exp };
+  } catch {
+    return null;
+  }
+}
+
+function verifyAdminPasscode(candidate: string): boolean {
+  const envPass = process.env.ADMIN_PASSCODE?.trim();
+  if (envPass) {
+    const a = crypto.createHash('sha256').update(candidate).digest();
+    const b = crypto.createHash('sha256').update(envPass).digest();
+    return crypto.timingSafeEqual(a, b);
+  }
+  if (claimedAdminCredential) {
+    const derived = crypto.scryptSync(candidate, claimedAdminCredential.salt, 64);
+    const stored = Buffer.from(claimedAdminCredential.hashHex, 'hex');
+    return derived.length === stored.length && crypto.timingSafeEqual(derived, stored);
+  }
+  return false;
+}
+
 async function startServer() {
   const app = express();
   const server = http.createServer(app);
@@ -334,6 +430,150 @@ async function startServer() {
       aiConfigured: Boolean(process.env.GEMINI_API_KEY),
       timestamp: new Date().toISOString(),
     });
+  });
+
+  // 0b. Public Editorial State & Admin Unlock Endpoints
+  app.get('/api/admin/public-state', (_req: Request, res: Response) => {
+    res.json(siteOverridesState);
+  });
+
+  app.get('/api/admin/status', (_req: Request, res: Response) => {
+    const hasEnv = Boolean(process.env.ADMIN_PASSCODE?.trim());
+    const mode = hasEnv ? 'env' : claimedAdminCredential ? 'claimed' : 'unclaimed';
+    res.json({ configured: mode !== 'unclaimed', mode });
+  });
+
+  app.post('/api/admin/claim', (req: Request, res: Response) => {
+    if (process.env.ADMIN_PASSCODE?.trim() || claimedAdminCredential) {
+      res.status(409).json({
+        error: 'Admin password is already configured. Please enter the password to unlock.',
+      });
+      return;
+    }
+    const { password } = (req.body || {}) as { password?: string };
+    if (typeof password !== 'string' || password.trim().length < 6 || password.length > 128) {
+      res.status(400).json({ error: 'Choose an admin password between 6 and 128 characters.' });
+      return;
+    }
+    const salt = crypto.randomBytes(16).toString('hex');
+    const hashHex = crypto.scryptSync(password.trim(), salt, 64).toString('hex');
+    claimedAdminCredential = { salt, hashHex };
+    const session = signAdminToken('Refat');
+    res.json({
+      token: session.token,
+      expiresAt: session.expiresAt,
+      adminName: 'Refat',
+      mode: 'claimed',
+    });
+  });
+
+  app.post('/api/admin/unlock', (req: Request, res: Response) => {
+    const hasEnv = Boolean(process.env.ADMIN_PASSCODE?.trim());
+    if (!hasEnv && !claimedAdminCredential) {
+      res.status(409).json({
+        error: 'No admin password claimed yet. Use the first-run setup box first.',
+      });
+      return;
+    }
+    const { password } = (req.body || {}) as { password?: string };
+    if (typeof password !== 'string' || !password.trim() || password.length > 128) {
+      res.status(400).json({ error: 'Password is required.' });
+      return;
+    }
+    if (!verifyAdminPasscode(password.trim())) {
+      res.status(401).json({ error: 'Incorrect admin password.' });
+      return;
+    }
+    const session = signAdminToken('Refat');
+    res.json({
+      token: session.token,
+      expiresAt: session.expiresAt,
+      adminName: 'Refat',
+      mode: hasEnv ? 'env' : 'claimed',
+    });
+  });
+
+  app.get('/api/admin/overview', (req: Request, res: Response) => {
+    const session = verifyAdminBearer(req);
+    if (!session) {
+      res.status(401).json({ error: 'Admin authorization required.' });
+      return;
+    }
+    res.json({
+      adminName: session.adminName,
+      expiresAt: session.exp,
+      aiConfigured: Boolean(process.env.GEMINI_API_KEY),
+      cachedSurahs: surahCache.size,
+      cachedTtsClips: ttsCache.size,
+      overrides: siteOverridesState,
+      sections: [
+        { id: 'top', label: 'Hero & Prayer Operations' },
+        { id: 'kalimas', label: 'Six Kalimas' },
+        { id: 'recitations', label: 'Qari Recitations & Tajwid' },
+        { id: 'quran', label: 'Holy Quran Reader & PDF' },
+        { id: 'hadith', label: 'Authenticated Hadith' },
+        { id: 'science-islam', label: 'Science & Islam' },
+        { id: 'qibla-compass', label: 'Live Qibla Compass' },
+        { id: 'islamic-life', label: 'Salah, Adhkar, Names & Zakat' },
+        { id: 'community-posts', label: 'Community & Kitty Memorial Post' },
+        { id: 'din-ai', label: 'Din AI Studio' },
+      ],
+    });
+  });
+
+  app.put('/api/admin/kitty-post', (req: Request, res: Response) => {
+    const session = verifyAdminBearer(req);
+    if (!session) {
+      res.status(401).json({ error: 'Admin authorization required.' });
+      return;
+    }
+    const body = (req.body || {}) as Partial<SiteOverridesState['kittyPost']>;
+    const title = typeof body.title === 'string' ? body.title.trim().slice(0, 140) : '';
+    const petName = typeof body.petName === 'string' ? body.petName.trim().slice(0, 80) : '';
+    const eraLabel = typeof body.eraLabel === 'string' ? body.eraLabel.trim().slice(0, 80) : '';
+    const story = typeof body.body === 'string' ? body.body.trim().slice(0, 4000) : '';
+    const citation = typeof body.citation === 'string' ? body.citation.trim().slice(0, 180) : '';
+    if (title.length < 3 || story.length < 10) {
+      res.status(400).json({ error: 'Title and detailed story are required.' });
+      return;
+    }
+    siteOverridesState.kittyPost = {
+      title,
+      petName: petName || DEFAULT_KITTY_POST.petName,
+      eraLabel: eraLabel || DEFAULT_KITTY_POST.eraLabel,
+      body: story,
+      citation,
+    };
+    siteOverridesState.updatedAt = new Date().toISOString();
+    res.json({ ok: true, overrides: siteOverridesState });
+  });
+
+  app.put('/api/admin/site-overrides', (req: Request, res: Response) => {
+    const session = verifyAdminBearer(req);
+    if (!session) {
+      res.status(401).json({ error: 'Admin authorization required.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      heroTitle?: string;
+      heroSubtitle?: string;
+      announcement?: string;
+    };
+    const heroTitle =
+      typeof body.heroTitle === 'string' ? body.heroTitle.trim().slice(0, 160) : '';
+    const heroSubtitle =
+      typeof body.heroSubtitle === 'string' ? body.heroSubtitle.trim().slice(0, 500) : '';
+    const announcement =
+      typeof body.announcement === 'string' ? body.announcement.trim().slice(0, 240) : '';
+    if (heroTitle.length < 3 || heroSubtitle.length < 10) {
+      res.status(400).json({ error: 'Hero headline and subtitle are required.' });
+      return;
+    }
+    siteOverridesState.heroTitle = heroTitle;
+    siteOverridesState.heroSubtitle = heroSubtitle;
+    siteOverridesState.announcement = announcement;
+    siteOverridesState.updatedAt = new Date().toISOString();
+    res.json({ ok: true, overrides: siteOverridesState });
   });
 
   // 1. Din AI Scholarly Chat (Streaming SSE with model failover & optional Google Search grounding)
