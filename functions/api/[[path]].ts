@@ -213,11 +213,24 @@ const edgeOverridesState = {
     'Explore the Six Kalimas in classical Arabic and English with studio voice pronunciation, listen to copyright-free famous Qaris, read or download the Holy Quran PDF, explore Science & Islam, and study with Din AI.',
   announcement: '',
   kittyPost: { ...edgeDefaultKittyPost },
-  updatedAt: new Date().toISOString(),
+  updatedAt: '2026-12-01T00:00:00.000Z',
 };
 
 let edgeClaimedPass: { saltHex: string; hashHex: string } | null = null;
-const EDGE_EPHEMERAL_SECRET = crypto.randomUUID() + crypto.randomUUID();
+let cachedEdgeEphemeralSecret: string | null = null;
+
+async function getEdgeSigningSecret(env: CloudflareEnv): Promise<string> {
+  const configured = env.ADMIN_SESSION_SECRET?.trim();
+  if (configured) return configured;
+  const seed = env.ADMIN_PASSCODE?.trim() || env.GEMINI_API_KEY?.trim();
+  if (seed) {
+    return sha256Hex(`al-noor-edge-session:${seed}`);
+  }
+  if (!cachedEdgeEphemeralSecret) {
+    cachedEdgeEphemeralSecret = crypto.randomUUID() + crypto.randomUUID();
+  }
+  return cachedEdgeEphemeralSecret;
+}
 
 function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes)
@@ -315,7 +328,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   const url = new URL(request.url);
   const pathname = url.pathname;
   const method = request.method.toUpperCase();
-  const signingSecret = env.ADMIN_SESSION_SECRET?.trim() || EDGE_EPHEMERAL_SECRET;
+  const signingSecret = await getEdgeSigningSecret(env);
 
   // 0. Health check
   if (pathname === '/api/health') {
